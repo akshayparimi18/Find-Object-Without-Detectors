@@ -1,0 +1,83 @@
+# Classical Zero-Shot Object Detection Configuration
+# Pure classical CV parameters — zero deep learning or hardcoded class colors.
+
+runtime:
+  max_side: 800                 # Resize longest side to <= 800 px for <100 ms edge CPU speed
+  min_object_area_ratio: 0.0022 # Min candidate area as fraction of working image (~1050 px^2 @ 800x600)
+  min_object_area_px: 350       # Absolute floor in working-scale pixels
+  max_object_area_ratio: 0.42   # Ignore background-sized giant artifacts
+
+preprocess:
+  blur_ksize: 3                 # Slight Gaussian smoothing before Lab conversion (odd integer)
+  illum_downsample: 4           # Downsample factor for fast halo-free background surface estimation
+  illum_sigma_px: 18            # Normalized convolution sigma (at 1/4 res -> ~72 px at working res)
+  bg_border_frac: 0.07          # Perimeter strip fraction for initial background sampling
+  bg_edge_percentile: 40.0      # Low-gradient percentile for flat surface sampling
+  glare_l_delta: 35.0           # Specular glare L* spike above object median L*
+  glare_min_l: 215.0            # Minimum L* to qualify as specular highlight
+  glare_max_chroma: 24.0        # Max Lab chroma distance from neutral for glare pixels
+  shadow_l_drop: 16.0           # Minimum L* drop below estimated surface illumination
+  shadow_min_l_ratio: 0.45      # Prevent pitch-black dark objects from being labeled cast shadows
+  shadow_max_chroma_shift: 11.5 # Max (a*, b*) shift vs local background cluster for shadows
+  shadow_max_edge_norm: 0.35    # Cast shadows have soft edges compared to hard object contours
+  shadow_max_class_prob: 0.68   # Preserve high-confidence dark items, strip faint neutral shadows
+
+proposals:
+  bg_clusters: 2                # Multi-modal background clusters (handles two-tone tiles / wood grain)
+  bg_min_sigma: [12.0, 6.5, 6.5] # Min cluster std in (L_norm, a*, b*) to prevent zero-variance blowup
+  bg_mahalanobis_thresh: 3.15   # Bottom-up foreground threshold in normalized Lab distance
+  edge_energy_weight: 0.32      # Helps bridge low-chroma / transparent packaging walls
+  backproj_thresh: 0.16         # Top-down exemplar likelihood threshold
+  backproj_l_weight: 0.45       # Weight of L_norm gating inside backprojection (separates dark vs white)
+  morph_open_ksize: 3           # Speckle removal kernel
+  morph_close_ksize: 5          # Bridge narrow specular/label breaks
+  watershed_dt_sigma: 1.8       # Gaussian smoothing on Distance Transform before seed extraction
+  watershed_min_peak_dist: 20   # Min seed separation in working pixels
+  watershed_peak_rel_thresh: 0.36 # Peak height fraction relative to max component DT
+  watershed_valley_ratio: 0.82  # Merge two peaks in same elongated object if DT valley stays >= 82%
+  watershed_seam_merge_thresh: 0.28 # Unless internal edge/class seam exceeds this barrier
+  watershed_seam_alpha: 1.1     # Internal intensity/color Sobel ridge weight
+  watershed_class_seam_beta: 1.8 # Inter-class backprojection gradient ridge weight
+  concavity_area_ratio_gate: 1.35 # Only split via concavity defects if area > 1.35 * min_ref_area
+  concavity_max_solidity: 0.86  # Max solidity to trigger concavity split
+  concavity_min_defect_depth: 9.0 # Minimum valley depth in working pixels
+  concavity_min_opposing_deg: 105.0 # Opposing valley vector angle threshold
+
+descriptors:
+  ab_bins: 16                   # 16x16 2D chromaticity histogram in (a*, b*)
+  ab_smooth_sigma: 0.85         # Cross-bin Gaussian smoothing to tolerate mild WB drift
+  l_norm_bins: 8                # 1D relative reflectance histogram
+  l_norm_smooth_sigma: 0.65
+  erode_px: 2                   # Erode mask boundary for pure interior color/texture sampling
+  glare_max_exclude_frac: 0.65  # Safeguard: never strip >65% of object pixels as glare
+  local_min_keypoints: 12       # Auto-activate local features if exemplar has >= 12 interior SIFT keypoints
+  sift_contrast_thresh: 0.04    # SIFT contrast threshold (suppresses smooth peel pores, keeps labels)
+  sift_edge_thresh: 10.0        # SIFT edge threshold
+  local_max_keypoints: 80       # Cap stored keypoints per exemplar for compact gallery & speed
+  pca_hog_size: 64              # 64x64 PCA-aligned HOG patch
+  pca_hog_bins: 9               # 9 orientation bins
+
+matcher:
+  base_weights:
+    color: 0.48
+    texture: 0.24
+    shape: 0.28
+  adaptive_interclass_boost: 0.28 # Shift class-discriminative weight slightly using enrollment separability
+  local_feature_blend: 0.26     # Blend weight for local score (PCA-HOG + AKAZE) when active
+  color_ab_weight: 0.82         # Inside color cue: 0.82 a*b* + 0.18 L_norm
+  min_color_sim: 0.38           # Hard floor gate: reject wrong-colored distractors
+  min_shape_sim: 0.45           # Hard floor gate: reject wrong-shaped distractors (e.g. spoons)
+  min_texture_sim: 0.28         # Hard floor gate: reject mismatched surface texture
+  min_total_score: 0.56         # Minimum final confidence to accept detection
+  min_class_margin: 0.04        # Minimum top-1 minus top-2 margin when >= 2 classes enrolled
+  scale_ratio_min: 0.35         # Hard lower bound (when enrollment scale is calibrated)
+  scale_ratio_max: 2.85         # Hard upper bound (when enrollment scale is calibrated)
+  soft_scale_weight: 0.07       # Soft penalty beyond moderate scale drift
+  nms_mask_iou_thresh: 0.35     # Mask IoU NMS threshold (preserves diagonally touching objects)
+  nms_mask_overlap_thresh: 0.50 # Intersection / min(area1, area2) NMS threshold
+
+enroll:
+  grabcut_iters: 5
+  grabcut_margin_frac: 0.06
+  grabcut_min_area_frac: 0.15   # Fallback to Lab chroma + Otsu if GrabCut mask < 15%
+  grabcut_max_area_frac: 0.95   # Fallback to Lab chroma + Otsu if GrabCut mask > 95%
