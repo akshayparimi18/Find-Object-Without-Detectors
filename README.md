@@ -2,28 +2,15 @@
 
 A lightweight, pure classical computer vision pipeline for **1-shot zero-training object detection** on CPU edge devices—built with **zero deep learning** (`torch`, `onnxruntime`, `tensorflow`, `YOLO`, `SAM`, `CLIP`, and `cv2.dnn` are strictly absent).
 
-## Architecture Overview (`Normalize → Hybrid Search → Adaptive Describe → Gated Match`)
+## Architecture Overview (`Search → Describe → Match`)
 
-1. **Photometric Preprocessing (`src/preprocess.py`)**
-   - Includes `load_image_bgr` with native Windows Imaging Component (WIC) `.HEIC`/`.HEIF` fallback decoding via `PresentationCore` alongside standard `cv2.imread`.
-   - Resizes frames to a bounded working scale (`max_side: 800`) for sub-100 ms CPU inference.
-   - Fits a halo-free, surface-aware background illumination field `L_illum` per background cluster (`bg_mask`-assigned normalized Gaussian convolution + degree-2 quadratic fallback) so bright tiles never bleed into adjacent colored surfaces.
-   - Produces relative reflectance `L_norm`, CIE `Lab` chromaticity (`a*`, `b*`), and multi-channel Sobel edge magnitude.
+After bounded working-scale resize (`max_side: 800`) and halo-free per-cluster background illumination normalization (`src/preprocess.py`), inference runs in three purely classical stages:
 
-2. **Hybrid Region Proposals & Touching-Object Splitting (`src/proposals.py`)**
-   - Models multi-modal background clusters (`K=2`) in `(L_norm, a*, b*)` combined with edge density energy and top-down exemplar backprojection likelihood maps `P_c(x, y)`.
-   - Suppresses cast shadows using local-cluster radial-chroma constancy (`a* - 128, b* - 128` projection for saturated colored mats/tables), penumbra-to-umbra hysteresis (`shadow_min_l_ratio: 0.35`, `shadow_umbra_min_l_ratio: 0.02`), outer shadow-wire pruning, and wet/specular glare suppression on saturated surfaces (while preserving sharp-edged dark products).
-   - Separates touching same-class and cross-class items via **Boundary- & Class-Aware Seeded Watershed** (competitor-gated `class_seam` + path-valley checks prevent over-splitting cartons and unevenly ripened fruit) plus a **scale-gated `convexityDefects` split** (`area > 1.35 * min_ref_area`).
+1. **Search (`src/proposals.py`):** Builds multi-cluster `(L_norm, a*, b*)` background models, top-down exemplar backprojection maps `P_c(x, y)`, and multi-channel Sobel edge energy; strips cast shadows (radial-chroma constancy + penumbra-to-umbra hysteresis + outer shadow-wire pruning) and wet/specular glare; and splits touching instances via boundary- & class-aware seeded watershed + scale-gated `convexityDefects`.
+2. **Describe (`src/descriptors.py`):** Extracts Gaussian-smoothed `16×16` CIE `a*b*` + `8`-bin `L_norm` reflectance PDFs (glare-masked), vectorized `RIU2-LBP` (10 bins) + interior gradient histograms (5 bins), contour shape descriptors (circularity, solidity, `minAreaRect` aspect ratio, extent, Hu moments `h1–h3`), plus conditional `SIFT` + `PCA-aligned HOG` when an exemplar has `>= 12` interior SIFT keypoints.
+3. **Match (`src/matcher.py`):** Applies enrollment inter-class adaptive cue weighting `(color, texture, shape)` with hard per-cue floor gates, soft scale bounds, top-1 vs. top-2 class margin filtering, and pixel-level Mask-IoU NMS.
 
-3. **Adaptive Classical Descriptors (`src/descriptors.py`)**
-   - **Color:** Gaussian-smoothed `16×16` CIE `a*b*` chromaticity PDF + `8`-bin `L_norm` reflectance PDF (specular glare pixels excluded via contrast + low-chroma dual check; shape holes filled cleanly).
-   - **Texture:** Vectorized 8-neighbor Rotation-Invariant Uniform LBP (`RIU2-LBP`, 10 bins) + interior gradient-magnitude histogram (5 bins).
-   - **Geometry:** Circularity, solidity, `minAreaRect` aspect ratio, extent, and sign-log Hu moments `(h1, h2, h3)`.
-   - **Conditional Local Structure:** Auto-activates `SIFT` keypoints + `PCA-aligned HOG` at enrollment only when an exemplar contains rich printed detail (`>= 12` interior keypoints).
-
-4. **Gated Matcher & Mask-IoU NMS (`src/matcher.py`)**
-   - Uses enrollment inter-class separability to gently adapt `(color, texture, shape)` weights, computes a **weighted sum**, enforces **hard per-cue floor gates**, soft scale bounds, and top-1 vs. top-2 class margin to reject distractors.
-   - Applies pixel-level **Mask-IoU NMS** so diagonally touching items are never suppressed.
+> Note: `src/preprocess.py` supports standard cross-platform JPEGs/PNGs natively via `cv2.imread`, with an optional Windows WIC fallback for `.HEIC`/`.HEIF`.
 
 ## Compact Repository Structure (9 Core Runtime Files)
 
@@ -38,6 +25,11 @@ A lightweight, pure classical computer vision pipeline for **1-shot zero-trainin
 │   ├── proposals.py             # Multi-cluster BG, backprojection, watershed & concavity split
 │   ├── descriptors.py           # Smoothed Lab/L_norm, RIU2-LBP, geometry, SIFT & PCA-HOG
 │   └── matcher.py               # Weighted sum + hard cue floors, margin, Mask-IoU NMS
+├── samples/
+│   ├── demo1.jpg                # Real-photo scene 1 (4032x3024 cross-platform JPEG)
+│   ├── demo2.jpg                # Real-photo scene 2 (4032x3024 cross-platform JPEG)
+│   └── demo3.jpg                # Real-photo scene 3 w/ unripe guava distractor
+├── assets/                      # Pre-generated enrollment preview, output overlays & JSON
 └── tests/
     ├── test_synthetic_pipeline.py
     └── test_invariance.py
@@ -48,20 +40,17 @@ A lightweight, pure classical computer vision pipeline for **1-shot zero-trainin
 ```bash
 pip install -r requirements.txt
 
-# Option A: Interactive ROI enrollment on a reference/scene photo
-python enroll.py --class apple --image photo.jpg --interactive --reset
-python enroll.py --class orange --image photo.jpg --interactive
+# 1. Run 1-shot enrollment (1 exemplar per class) on samples/demo1.jpg
+python enroll.py --class tomato --image samples/demo1.jpg --bbox 1395,1075,250,255 --reset
+python enroll.py --class citrus --image samples/demo1.jpg --bbox 2405,1270,280,272
 
-# Option B: Non-interactive enrollment using bounding boxes (x,y,w,h)
-python enroll.py --class apple --image photo.jpg --bbox 120,90,140,140 --reset
-python enroll.py --class orange --image photo.jpg --bbox 480,110,145,145
+# (Or select ROIs interactively on any image: --interactive, or pass cropped images)
+# python enroll.py --class tomato --image samples/demo1.jpg --interactive --reset
 
-# Option C: Standalone cropped exemplars
-python enroll.py --class apple --image crops/apple.jpg --reset
-python enroll.py --class orange --image crops/orange.jpg
-
-# Run zero-shot detection
-python detect.py --image photo.jpg --show-masks
+# 2. Run zero-shot detection across all unseen cross-platform scenes
+python detect.py --image samples/demo1.jpg --output assets/output_demo1.png --json assets/detections.json --show-masks
+python detect.py --image samples/demo2.jpg --output assets/output_demo2.png --show-masks
+python detect.py --image samples/demo3.jpg --output assets/output_demo3.png --show-masks --show-rejected
 ```
 
 ## Verification
@@ -70,26 +59,26 @@ python detect.py --image photo.jpg --show-masks
 python -m unittest discover -s tests -v
 ```
 
-All 7 unit tests in `tests/` pass (`2.152s`), including `test_zero_dl_compliance_audit` (runtime `sys.modules` + AST `cv2.dnn` audit).
+All 7 unit tests in `tests/` pass (`2.226s`), including `test_zero_dl_compliance_audit` (runtime `sys.modules` + AST `cv2.dnn` audit).
 
-## Real-Photo 1-Shot Validation (`example1.HEIC`, `example2.HEIC`, `example3.HEIC`)
+## Real-Photo 1-Shot Validation (`samples/demo1.jpg` – `demo3.jpg`)
 
-Enrolled strictly from **1 exemplar per class** on `example1.HEIC` (`4032x3024`, working scale `800x600`, stored in `gallery.yaml` and visualized in `assets/enrolled_preview.png`):
+Enrolled strictly from **1 exemplar per class** on `samples/demo1.jpg` (`4032×3024`, working scale `800×600`, stored in `gallery.yaml` and visualized in `assets/enrolled_preview.png`):
 
 ```bash
-python enroll.py --class tomato --image example1.HEIC --bbox 1395,1075,250,255 --reset
-python enroll.py --class citrus --image example1.HEIC --bbox 2405,1270,280,272
-python detect.py --image example1.HEIC --show-masks --show-rejected
+python enroll.py --class tomato --image samples/demo1.jpg --bbox 1395,1075,250,255 --reset
+python enroll.py --class citrus --image samples/demo1.jpg --bbox 2405,1270,280,272
+python detect.py --image samples/demo1.jpg --output assets/output_demo1.png --json assets/detections.json --show-masks
 ```
 
-| Image | Condition | Detected Counts | Distractor / Artifact Rejections | Warm CPU Latency |
-|---|---|---|---|---|
-| `example1.HEIC` | Touching produce, leaf, two-tone floor/mat, bag distractor | `tomato: 4`, `citrus: 4` (8/8) | `2` rejected (zipper bag `color=0.36 < 0.65`, mat/tile edge `color=0.40 < 0.65`) | **`85.69 ms`** (`114.96 ms` cold CLI) |
-| `example2.HEIC` | Unseen scattered layout + wet water puddles/glare | `tomato: 4`, `citrus: 4` (8/8) | `0` false positives | **`72.18 ms`** (`102.68 ms` cold CLI) |
-| `example3.HEIC` | Unseen scattered layout + water glare + unripe green guava + blue edge | `tomato: 4`, `citrus: 4` (8/8) | `3` rejected (green guava `color=0.62 < 0.65`, blue foreground edge `color=0.10 < 0.65`, top seam `color=0.42 < 0.65`) | **`84.85 ms`** (`111.77 ms` cold CLI) |
+| Sample Image | Scene Condition | Detected Counts | Distractor / Artifact Rejections | Warm CPU Latency (Median of 5) | Cold CLI Latency |
+|---|---|---|---|---|---|
+| `samples/demo1.jpg` | Touching produce, leaf, two-tone floor/mat, zipper bag | `tomato: 4`, `citrus: 4` (8/8) | `2` rejected (zipper bag `color=0.38 < 0.65`, foreground edge `color=0.45 < 0.65`) | **`89.60 ms`** | `117.59 ms` |
+| `samples/demo2.jpg` | Unseen scattered layout + wet water glare/puddles | `tomato: 4`, `citrus: 4` (8/8) | `0` false positives | **`73.92 ms`** | `101.98 ms` |
+| `samples/demo3.jpg` | Unseen scattered layout + water glare + unripe green guava | `tomato: 4`, `citrus: 4` (8/8) | `3` rejected (green guava `color=0.64 < 0.65`, blue foreground edge `color=0.11 < 0.65`, top seam `color=0.45 < 0.65`) | **`77.85 ms`** | `111.86 ms` |
 
-Tracked verification outputs in the repository:
+Tracked verification artifacts:
 - `gallery.yaml`: 1-shot enrolled `tomato` & `citrus` descriptors
-- `assets/enrolled_preview.png`: GrabCut exemplar mask previews (`circ=0.86` tomato, `circ=0.85` citrus)
-- `assets/output_labeled.png`: Annotated `example1.HEIC` detections, instance masks, and rejected boxes
-- `assets/detections.json`: Per-instance bounding boxes, cue breakdown (`color`, `texture`, `shape`), and stage timings
+- `assets/enrolled_preview.png`: GrabCut exemplar mask previews (`circ=0.86` tomato, `circ=0.84` citrus)
+- `assets/output_demo1.png` (`assets/output_labeled.png`), `assets/output_demo2.png`, `assets/output_demo3.png`: Annotated detection & mask overlays (including `--show-rejected` documentation on `demo3`)
+- `assets/detections.json`: Per-instance bounding boxes, cue breakdown (`color`, `texture`, `shape`), and stage timings (`demo1.jpg`)

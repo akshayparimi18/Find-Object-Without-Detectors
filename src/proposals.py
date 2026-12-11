@@ -310,14 +310,19 @@ def _split_cc_watershed(
     if len(peaks) <= 1:
         return [cc_mask]
 
-    # Build scale-normalized distances so small-touching-large stays balanced without wrap-around
+    # Build distance partition: Euclidean Voronoi for same-class touching avoids curved wrap-around horns;
+    # keep mild Apollonius scaling only when cross-class or large size disparity (>= 1.5x) exists.
     h, w = cc_mask.shape
     yy = np.arange(h, dtype=np.float32)[:, None]
     xx = np.arange(w, dtype=np.float32)[None, :]
     peak_rads = np.array([float(dt[ky, kx]) for ky, kx in peaks], dtype=np.float32)
     if not any_cross_class and peak_rads.size > 0:
-        med_rad = max(1.0, float(np.median(peak_rads)))
-        peak_rads = np.clip(peak_rads, 0.78 * med_rad, 1.28 * med_rad)
+        r_ratio = float(peak_rads.max()) / max(1.0, float(peak_rads.min()))
+        if r_ratio < 1.50:
+            peak_rads = np.ones_like(peak_rads)
+        else:
+            med_rad = max(1.0, float(np.median(peak_rads)))
+            peak_rads = np.clip(peak_rads, 0.80 * med_rad, 1.25 * med_rad)
     norm_dists = []
     for idx_p, (ky, kx) in enumerate(peaks):
         rad_sq = float(peak_rads[idx_p] ** 2) + 1.0
@@ -357,8 +362,8 @@ def _split_cc_watershed(
     # Cross-class touching: flood along color & class-likelihood gradients
     lab_smooth = cv2.GaussianBlur(frame_roi_lab, (3, 3), 0).astype(np.float32)
     ch0 = np.clip(lab_smooth[:, :, 0] + 90.0 * seam, 0, 255)
-    ch1 = np.clip(lab_smooth[:, :, 1] + 55.0 * class_contrast, 0, 255)
-    ch2 = np.clip(lab_smooth[:, :, 2] - 55.0 * class_contrast, 0, 255)
+    ch1 = np.clip(lab_smooth[:, :, 1] + 15.0 * class_contrast, 0, 255)
+    ch2 = np.clip(lab_smooth[:, :, 2] - 15.0 * class_contrast, 0, 255)
     topo = np.stack([ch0, ch1, ch2], axis=-1).astype(np.uint8)
 
     ws_markers = cv2.watershed(topo, markers)

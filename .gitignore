@@ -8,10 +8,12 @@ venv/
 .pytest_cache/
 .DS_Store
 Thumbs.db
+*.HEIC
+*.heic
 
-# Explicitly keep verified 1-shot gallery and visual/JSON outputs tracked
+# Explicitly keep verified samples, gallery, and visual/JSON outputs tracked
+!samples/
+!samples/demo*.jpg
 !gallery.yaml
 !assets/
-!assets/enrolled_preview.png
-!assets/output_labeled.png
-!assets/detections.json
+!assets/*

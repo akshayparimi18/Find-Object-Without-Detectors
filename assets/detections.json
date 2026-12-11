@@ -1,5 +1,5 @@
 {
-  "image_path": "example1.HEIC",
+  "image_path": "samples/demo1.jpg",
   "orig_shape": [
     3024,
     4032
@@ -8,12 +8,12 @@
     600,
     800
   ],
-  "inference_ms": 114.96,
+  "inference_ms": 117.59,
   "stage_timings_ms": {
-    "preprocess_ms": 60.64,
-    "proposals_ms": 47.09,
-    "descriptors_ms": 6.01,
-    "matching_ms": 1.22
+    "preprocess_ms": 61.68,
+    "proposals_ms": 48.48,
+    "descriptors_ms": 6.19,
+    "matching_ms": 1.25
   },
   "counts": {
     "tomato": 4,
@@ -23,25 +23,25 @@
   "detections": [
     {
       "id": 1,
-      "class_name": "tomato",
-      "confidence": 0.9836,
+      "class_name": "citrus",
+      "confidence": 0.9867,
       "bbox_xyxy": [
-        1411,
-        1089,
-        1648,
-        1305
+        2409,
+        1275,
+        2681,
+        1552
       ],
       "working_bbox_xyxy": [
-        280,
-        216,
-        327,
-        259
+        478,
+        253,
+        532,
+        308
       ],
-      "area_working_px": 1516,
+      "area_working_px": 2182,
       "cues": {
-        "color": 0.9969,
-        "texture": 0.9993,
-        "shape": 0.9301,
+        "color": 0.9963,
+        "texture": 0.9997,
+        "shape": 0.9462,
         "local": null
       },
       "proposal_source": "watershed"
@@ -49,7 +49,7 @@
     {
       "id": 2,
       "class_name": "tomato",
-      "confidence": 0.9801,
+      "confidence": 0.9806,
       "bbox_xyxy": [
         1477,
         1452,
@@ -62,11 +62,11 @@
         336,
         330
       ],
-      "area_working_px": 1403,
+      "area_working_px": 1408,
       "cues": {
-        "color": 0.9844,
-        "texture": 0.9945,
-        "shape": 0.9541,
+        "color": 0.9854,
+        "texture": 0.9947,
+        "shape": 0.9538,
         "local": null
       },
       "proposal_source": "watershed"
@@ -74,49 +74,49 @@
     {
       "id": 3,
       "class_name": "citrus",
-      "confidence": 0.9691,
+      "confidence": 0.9662,
       "bbox_xyxy": [
-        2409,
-        1275,
-        2681,
-        1557
+        1930,
+        1477,
+        2288,
+        1789
       ],
       "working_bbox_xyxy": [
-        478,
-        253,
-        532,
-        309
+        383,
+        293,
+        454,
+        355
       ],
-      "area_working_px": 2119,
+      "area_working_px": 3148,
       "cues": {
-        "color": 0.9951,
-        "texture": 0.9996,
-        "shape": 0.8645,
+        "color": 0.9641,
+        "texture": 0.9962,
+        "shape": 0.9451,
         "local": null
       },
       "proposal_source": "watershed"
     },
     {
       "id": 4,
-      "class_name": "citrus",
-      "confidence": 0.9386,
+      "class_name": "tomato",
+      "confidence": 0.9405,
       "bbox_xyxy": [
-        1905,
-        1477,
-        2288,
-        1784
+        1411,
+        1089,
+        1678,
+        1305
       ],
       "working_bbox_xyxy": [
-        378,
-        293,
-        454,
-        354
+        280,
+        216,
+        333,
+        259
       ],
-      "area_working_px": 3157,
+      "area_working_px": 1542,
       "cues": {
-        "color": 0.9581,
-        "texture": 0.9964,
-        "shape": 0.8287,
+        "color": 0.9964,
+        "texture": 0.9993,
+        "shape": 0.7221,
         "local": null
       },
       "proposal_source": "watershed"
@@ -124,24 +124,24 @@
     {
       "id": 5,
       "class_name": "citrus",
-      "confidence": 0.8939,
+      "confidence": 0.9026,
       "bbox_xyxy": [
-        2031,
+        2026,
         1068,
         2349,
         1477
       ],
       "working_bbox_xyxy": [
-        403,
+        402,
         212,
         466,
         293
       ],
-      "area_working_px": 3554,
+      "area_working_px": 3600,
       "cues": {
-        "color": 0.9282,
-        "texture": 0.9939,
-        "shape": 0.7019,
+        "color": 0.9352,
+        "texture": 0.9937,
+        "shape": 0.7235,
         "local": null
       },
       "proposal_source": "watershed"
@@ -149,74 +149,74 @@
     {
       "id": 6,
       "class_name": "tomato",
-      "confidence": 0.8652,
+      "confidence": 0.8547,
       "bbox_xyxy": [
-        1658,
-        1552,
-        1920,
-        1779
+        1633,
+        1174,
+        1900,
+        1406
       ],
       "working_bbox_xyxy": [
-        329,
-        308,
-        381,
-        353
+        324,
+        233,
+        377,
+        279
       ],
-      "area_working_px": 1707,
+      "area_working_px": 1686,
       "cues": {
-        "color": 0.8384,
-        "texture": 0.9842,
-        "shape": 0.836,
+        "color": 0.8115,
+        "texture": 0.9643,
+        "shape": 0.882,
         "local": null
       },
       "proposal_source": "watershed"
     },
     {
       "id": 7,
-      "class_name": "tomato",
-      "confidence": 0.8601,
+      "class_name": "citrus",
+      "confidence": 0.8165,
       "bbox_xyxy": [
-        1633,
-        1179,
-        1900,
-        1406
+        2238,
+        1517,
+        2555,
+        1774
       ],
       "working_bbox_xyxy": [
-        324,
-        234,
-        377,
-        279
+        444,
+        301,
+        507,
+        352
       ],
-      "area_working_px": 1711,
+      "area_working_px": 2217,
       "cues": {
-        "color": 0.8024,
-        "texture": 0.965,
-        "shape": 0.9351,
+        "color": 0.7742,
+        "texture": 0.9967,
+        "shape": 0.7769,
         "local": null
       },
       "proposal_source": "watershed"
     },
     {
       "id": 8,
-      "class_name": "citrus",
-      "confidence": 0.7558,
+      "class_name": "tomato",
+      "confidence": 0.8046,
       "bbox_xyxy": [
-        2197,
-        1517,
-        2555,
-        1774
+        1658,
+        1547,
+        1956,
+        1779
       ],
       "working_bbox_xyxy": [
-        436,
-        301,
-        507,
-        352
+        329,
+        307,
+        388,
+        353
       ],
-      "area_working_px": 2323,
+      "area_working_px": 1839,
       "cues": {
-        "color": 0.7676,
-        "texture": 0.9965,
-        "shape": 0.5017,
+        "color": 0.8628,
+        "texture": 0.9866,
+        "shape": 0.4669,
         "local": null
       },
       "proposal_source": "watershed"
@@ -226,34 +226,34 @@
     {
       "bbox_xyxy": [
         0,
-        2757,
-        343,
-        2943
+        2712,
+        1089,
+        2953
       ],
       "best_class": "tomato",
-      "best_score": 0.4326,
-      "reason": "color_floor(0.40<0.65)",
+      "best_score": 0.4506,
+      "reason": "color_floor(0.45<0.65)",
       "cues": {
-        "color": 0.4033,
-        "texture": 0.9112,
-        "shape": 0.0833,
+        "color": 0.4548,
+        "texture": 0.9207,
+        "shape": 0.0093,
         "local": null
       }
     },
     {
       "bbox_xyxy": [
-        2041,
+        2046,
         2767,
         4032,
         3024
       ],
       "best_class": "citrus",
-      "best_score": 0.459,
-      "reason": "color_floor(0.36<0.65)",
+      "best_score": 0.4735,
+      "reason": "color_floor(0.38<0.65)",
       "cues": {
-        "color": 0.3598,
-        "texture": 0.9632,
-        "shape": 0.2929,
+        "color": 0.3787,
+        "texture": 0.9628,
+        "shape": 0.3068,
         "local": null
       }
     }
