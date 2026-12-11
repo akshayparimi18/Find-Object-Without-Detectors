@@ -22,7 +22,7 @@ import numpy as np
 import yaml
 
 from src.descriptors import extract_region_descriptor
-from src.preprocess import PreprocessedFrame, preprocess_image
+from src.preprocess import PreprocessedFrame, load_image_bgr, preprocess_image
 
 
 def load_config(path: str | Path) -> Dict[str, Any]:
@@ -505,9 +505,7 @@ def main() -> None:
         parser.error("Provide either --class/--image or one or more --item specs.")
 
     for cls_name, img_path, box, is_interactive in tasks:
-        img = cv2.imread(img_path)
-        if img is None:
-            raise FileNotFoundError(f"Could not read enrollment image: {img_path}")
+        img = load_image_bgr(img_path)
 
         if is_interactive and box is None:
             win_title = f"Select 1 exemplar for '{cls_name}' (ENTER/SPACE confirm, C cancel)"

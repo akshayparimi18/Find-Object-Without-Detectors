@@ -14,7 +14,7 @@ import numpy as np
 from enroll import load_config, load_gallery
 from src.descriptors import RegionDescriptor, extract_region_descriptor
 from src.matcher import DetectionResult, RejectedCandidate, match_proposals
-from src.preprocess import preprocess_image
+from src.preprocess import load_image_bgr, preprocess_image
 from src.proposals import generate_proposals
 
 # Distinct high-contrast BGR palette (assigned deterministically by enrolled class order)
@@ -294,9 +294,7 @@ def main() -> None:
 
     config = load_config(args.config)
     gallery = load_gallery(args.gallery)
-    image_bgr = cv2.imread(args.image)
-    if image_bgr is None:
-        raise FileNotFoundError(f"Could not read input image: {args.image}")
+    image_bgr = load_image_bgr(args.image)
 
     result = detect_image(image_bgr, gallery, config)
     _print_report(args.image, result)

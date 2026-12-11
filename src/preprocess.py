@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, Tuple
 
 import cv2
@@ -26,6 +30,59 @@ class PreprocessedFrame:
     edge_mag: np.ndarray
     bg_mask_small: np.ndarray
     small_shape: Tuple[int, int]
+
+
+def load_image_bgr(path: str | Path) -> np.ndarray:
+    """Load an image in BGR order, supporting HEIC/HEIF on Windows via WIC fallback."""
+    img_path = Path(path)
+    if not img_path.exists():
+        raise FileNotFoundError(f"Image file not found: {img_path}")
+
+    img = cv2.imread(str(img_path))
+    if img is not None:
+        return img
+
+    if img_path.suffix.lower() in {".heic", ".heif"} and sys.platform == "win32":
+        tmp_fd, tmp_name = tempfile.mkstemp(suffix=".png")
+        os_closed = False
+        try:
+            import os
+
+            os.close(tmp_fd)
+            os_closed = True
+            src_esc = str(img_path.resolve()).replace("'", "''")
+            dst_esc = tmp_name.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName PresentationCore; "
+                f"$s = [System.IO.File]::OpenRead('{src_esc}'); "
+                "try { "
+                "$d = [System.Windows.Media.Imaging.BitmapDecoder]::Create("
+                "$s, [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat, "
+                "[System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad); "
+                "$e = New-Object System.Windows.Media.Imaging.PngBitmapEncoder; "
+                "$e.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($d.Frames[0])); "
+                f"$o = [System.IO.File]::Create('{dst_esc}'); "
+                "try { $e.Save($o) } finally { $o.Close() } "
+                "} finally { $s.Close() }"
+            )
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if proc.returncode == 0:
+                decoded = cv2.imread(tmp_name)
+                if decoded is not None:
+                    return decoded
+        finally:
+            if not os_closed:
+                import os
+
+                os.close(tmp_fd)
+            Path(tmp_name).unlink(missing_ok=True)
+
+    raise FileNotFoundError(f"Could not read image: {img_path}")
 
 
 def resize_to_max_side(image: np.ndarray, max_side: int) -> Tuple[np.ndarray, float]:
@@ -172,9 +229,55 @@ def _estimate_background_illumination(
 
     ys, xs = np.nonzero(bg_mask)
     vals = L_small[ys, xs]
+    sigma = float(cfg.get("illum_sigma_px", max(9, int(round(min(hs, ws) * 0.14)))))
+
+    # When two genuinely distinct background surfaces exist (e.g., white tile + colored mat),
+    # estimate illumination per surface so bright tiles do not halo/bleed into darker mats.
+    if (
+        centers.shape[0] >= 2
+        and float(np.linalg.norm(centers[0] - centers[1])) >= 15.0
+    ):
+        d0 = (a_small - centers[0, 0]) ** 2 + (b_small - centers[0, 1]) ** 2
+        d1 = (a_small - centers[1, 0]) ** 2 + (b_small - centers[1, 1]) ** 2
+        m0 = bg_mask & (d0 <= d1)
+        m1 = bg_mask & (d1 < d0)
+        if np.count_nonzero(m0) >= 24 and np.count_nonzero(m1) >= 24:
+            surfs = []
+            ab_meds = []
+            for m_sub in (m0, m1):
+                sy, sx = np.nonzero(m_sub)
+                p_sub = _fit_quadratic_surface(sx, sy, L_small[sy, sx], hs, ws)
+                w_sub = m_sub.astype(np.float32)
+                num_sub = cv2.GaussianBlur(w_sub * L_small, (0, 0), sigmaX=sigma, sigmaY=sigma)
+                den_sub = cv2.GaussianBlur(w_sub, (0, 0), sigmaX=sigma, sigmaY=sigma)
+                loc_sub = num_sub / np.maximum(den_sub, 1e-4)
+                bld_sub = np.clip(den_sub / 0.20, 0.0, 1.0)
+                surfs.append(bld_sub * loc_sub + (1.0 - bld_sub) * p_sub)
+                ab_meds.append((float(np.median(a_small[m_sub])), float(np.median(b_small[m_sub]))))
+            # Assign background pixels strictly from validated bg_mask so shaded objects never match bright tiles,
+            # and smoothly interpolate surface membership inside foreground objects.
+            da0 = a_small - ab_meds[0][0]
+            db0 = b_small - ab_meds[0][1]
+            da1 = a_small - ab_meds[1][0]
+            db1 = b_small - ab_meds[1][1]
+            d0_sq = da0 * da0 + db0 * db0
+            d1_sq = da1 * da1 + db1 * db1
+            ind0 = (bg_mask & (d0_sq <= d1_sq)).astype(np.float32)
+            ind1 = (bg_mask & (d1_sq < d0_sq)).astype(np.float32)
+            near0 = cv2.GaussianBlur(ind0, (0, 0), sigmaX=6.0, sigmaY=6.0)
+            near1 = cv2.GaussianBlur(ind1, (0, 0), sigmaX=6.0, sigmaY=6.0)
+            use_0 = np.where(bg_mask, d0_sq <= d1_sq, near0 >= near1)
+            L_illum_small = np.where(use_0, surfs[0], surfs[1])
+            if vals.size > 0:
+                l_lo = max(25.0, float(np.percentile(vals, 2.0)) * 0.65)
+                l_hi = min(255.0, float(np.percentile(vals, 98.0)) * 1.25)
+            else:
+                l_lo, l_hi = 30.0, 250.0
+            L_illum_small = np.clip(L_illum_small, l_lo, max(l_lo + 5.0, l_hi)).astype(np.float32)
+            return L_illum_small, bg_mask
+
     L_poly = _fit_quadratic_surface(xs, ys, vals, hs, ws)
 
-    sigma = float(cfg.get("illum_sigma_px", max(9, int(round(min(hs, ws) * 0.14)))))
     weights = bg_mask.astype(np.float32)
     num = cv2.GaussianBlur(weights * L_small, (0, 0), sigmaX=sigma, sigmaY=sigma)
     den = cv2.GaussianBlur(weights, (0, 0), sigmaX=sigma, sigmaY=sigma)
@@ -224,10 +327,16 @@ def preprocess_image(
     # Vectorized multi-channel Sobel edge magnitude (catches equiluminant color seams)
     gx_lab = cv2.Sobel(lab, cv2.CV_16S, 1, 0, ksize=3)
     gy_lab = cv2.Sobel(lab, cv2.CV_16S, 0, 1, ksize=3)
-    abs_g = (np.abs(gx_lab) + np.abs(gy_lab)).astype(np.float32)
-    raw_edge = np.maximum(abs_g[:, :, 0], 1.45 * np.maximum(abs_g[:, :, 1], abs_g[:, :, 2]))
+    np.abs(gx_lab, out=gx_lab)
+    np.abs(gy_lab, out=gy_lab)
+    gx_lab += gy_lab
+    ch_ab = np.maximum(gx_lab[:, :, 1], gx_lab[:, :, 2]).astype(np.float32)
+    ch_ab *= 1.45
+    raw_edge = np.maximum(gx_lab[:, :, 0].astype(np.float32), ch_ab)
     edge_scale = max(55.0, float(np.percentile(raw_edge[::4, ::4], 99.0)))
-    edge_mag = np.clip(raw_edge / edge_scale, 0.0, 1.0).astype(np.float32)
+    raw_edge /= edge_scale
+    np.clip(raw_edge, 0.0, 1.0, out=raw_edge)
+    edge_mag = raw_edge
 
     h, w = working_bgr.shape[:2]
     ds = max(2, int(pp_cfg.get("illum_downsample", 4)))

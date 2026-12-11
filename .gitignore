@@ -1,8 +1,17 @@
 __pycache__/
-*.py[cod]
+*.pyc
+*.pyo
+*.pyd
 *$py.class
-.pytest_cache/
 .venv/
 venv/
+.pytest_cache/
 .DS_Store
 Thumbs.db
+
+# Explicitly keep verified 1-shot gallery and visual/JSON outputs tracked
+!gallery.yaml
+!assets/
+!assets/enrolled_preview.png
+!assets/output_labeled.png
+!assets/detections.json

@@ -203,6 +203,9 @@ def _split_cc_watershed(
 
         sorted_p = np.sort(class_probs_roi, axis=0)
         class_contrast = np.clip(sorted_p[-1] - sorted_p[-2], 0.0, 1.0)
+        # Only treat probability gradients as an inter-class seam where a competing class is nonzero
+        compete_gate = np.clip(sorted_p[-2] / 0.12, 0.0, 1.0)
+        class_seam = class_seam * compete_gate
 
     seam = np.where(
         interior,
@@ -273,12 +276,16 @@ def _split_cc_watershed(
                         and (q_vec[-1] - q_vec[-2]) > 0.18
                         and float(class_seam[ly, lx].max()) > 0.22
                     ):
-                        # Combined blob of two different classes must be large enough for both objects
-                        sum_ref = (
-                            (class_ref_areas[c_p] if c_p < len(class_ref_areas) else 0.0)
-                            + (class_ref_areas[c_q] if c_q < len(class_ref_areas) else 0.0)
+                        # Combined blob of two different classes must be large enough and separated
+                        ref_p = class_ref_areas[c_p] if c_p < len(class_ref_areas) else 0.0
+                        ref_q = class_ref_areas[c_q] if c_q < len(class_ref_areas) else 0.0
+                        sum_ref = ref_p + ref_q
+                        r_sum = (
+                            (float(np.sqrt(ref_p / np.pi)) if ref_p > 0 else 0.0)
+                            + (float(np.sqrt(ref_q / np.pi)) if ref_q > 0 else 0.0)
                         )
-                        if sum_ref <= 0.0 or cc_area >= 0.68 * sum_ref:
+                        sep_ok = (r_sum <= 0.0) or (dist >= 0.62 * r_sum) or (float(edge_roi[ly, lx].max()) > 0.35)
+                        if sep_ok and (sum_ref <= 0.0 or cc_area >= 0.68 * sum_ref):
                             cross_class = True
                     elif c_p == c_q and c_p < len(class_ref_areas) and class_ref_areas[c_p] > 0:
                         # Use the specific class's reference area so large cartons aren't treated as oversized bottles
@@ -286,7 +293,7 @@ def _split_cc_watershed(
                 elif class_probs_roi.shape[0] == 1 and class_ref_areas:
                     pair_ref_area = class_ref_areas[0]
 
-                oversized = bool(pair_ref_area > 0 and cc_area > 1.58 * pair_ref_area)
+                oversized = bool(pair_ref_area > 0 and cc_area > 1.68 * pair_ref_area)
                 has_edge_seam = oversized and float(edge_roi[ly, lx].max()) > 0.40
                 inside_inscribed = dist < 0.92 * max(float(dt[y, x]), float(dt[qy, qx]))
                 asym_bump = min(float(dt[y, x]), float(dt[qy, qx])) < 0.62 * max(float(dt[y, x]), float(dt[qy, qx]))
@@ -303,13 +310,17 @@ def _split_cc_watershed(
     if len(peaks) <= 1:
         return [cc_mask]
 
-    # Build scale-normalized distances so small-touching-large stays balanced
+    # Build scale-normalized distances so small-touching-large stays balanced without wrap-around
     h, w = cc_mask.shape
     yy = np.arange(h, dtype=np.float32)[:, None]
     xx = np.arange(w, dtype=np.float32)[None, :]
+    peak_rads = np.array([float(dt[ky, kx]) for ky, kx in peaks], dtype=np.float32)
+    if not any_cross_class and peak_rads.size > 0:
+        med_rad = max(1.0, float(np.median(peak_rads)))
+        peak_rads = np.clip(peak_rads, 0.78 * med_rad, 1.28 * med_rad)
     norm_dists = []
-    for ky, kx in peaks:
-        rad_sq = float(dt[ky, kx] ** 2) + 1.0
+    for idx_p, (ky, kx) in enumerate(peaks):
+        rad_sq = float(peak_rads[idx_p] ** 2) + 1.0
         norm_dists.append(((yy - ky) ** 2 + (xx - kx) ** 2) / rad_sq)
     norm_stack = np.stack(norm_dists, axis=0)
     nearest_idx = np.argmin(norm_stack, axis=0)
@@ -568,19 +579,29 @@ def generate_proposals(
 
     mus, sigmas = _fit_bg_clusters(frame, config)
 
-    # Minimum normalized Mahalanobis distance and squared chroma distance to background clusters
-    bg_dist_sq = np.full((h, w), np.inf, dtype=np.float32)
-    chroma_sq = np.full((h, w), np.inf, dtype=np.float32)
+    # Minimum normalized Mahalanobis distance to background clusters (in-place buffer reuse for speed)
+    bg_dist_sq = np.empty((h, w), dtype=np.float32)
+    buf = np.empty((h, w), dtype=np.float32)
     for k in range(mus.shape[0]):
-        dl = (frame.L_norm - mus[k, 0]) * (1.0 / sigmas[k, 0])
-        ca = frame.a - mus[k, 1]
-        cb = frame.b - mus[k, 2]
-        da = ca * (1.0 / sigmas[k, 1])
-        db = cb * (1.0 / sigmas[k, 2])
-        d2 = dl * dl + da * da + db * db
-        c2 = ca * ca + cb * cb
-        bg_dist_sq = np.minimum(bg_dist_sq, d2)
-        chroma_sq = np.minimum(chroma_sq, c2)
+        np.subtract(frame.L_norm, mus[k, 0], out=buf)
+        buf *= 1.0 / sigmas[k, 0]
+        buf *= buf
+        if k == 0:
+            bg_dist_sq[:] = buf
+            dl_target = bg_dist_sq
+        else:
+            d2_k = buf.copy()
+            dl_target = d2_k
+        np.subtract(frame.a, mus[k, 1], out=buf)
+        buf *= 1.0 / sigmas[k, 1]
+        buf *= buf
+        dl_target += buf
+        np.subtract(frame.b, mus[k, 2], out=buf)
+        buf *= 1.0 / sigmas[k, 2]
+        buf *= buf
+        dl_target += buf
+        if k > 0:
+            np.minimum(bg_dist_sq, dl_target, out=bg_dist_sq)
 
     bg_dist = np.sqrt(bg_dist_sq)
 
@@ -600,51 +621,180 @@ def generate_proposals(
         top_prob = np.zeros((h, w), dtype=np.float32)
         fg_topdown = np.zeros((h, w), dtype=bool)
 
-    # Cast shadow suppression (preserves pitch-black objects and high-chroma objects)
+    # Cast shadow & saturated-background specular glare suppression:
+    # - Shadows: local-cluster radial-chroma constancy + penumbra-to-umbra hysteresis.
+    # - Glare on saturated surfaces (nu >= 14): specular reflections shift L up while keeping radial chroma.
     l_drop = frame.L_illum - frame.L
     l_ratio = frame.L / np.maximum(frame.L_illum, 1.0)
     s_l_drop = float(pp_cfg.get("shadow_l_drop", 16.0))
-    s_min_l_ratio = float(pp_cfg.get("shadow_min_l_ratio", 0.45))
+    s_min_l_ratio = float(pp_cfg.get("shadow_min_l_ratio", 0.35))
+    s_umbra_min_l_ratio = float(pp_cfg.get("shadow_umbra_min_l_ratio", 0.02))
     s_max_chroma = float(pp_cfg.get("shadow_max_chroma_shift", 11.5))
-    s_max_chroma_sq = s_max_chroma * s_max_chroma
-    s_max_chroma_rim_sq = (1.25 * s_max_chroma) ** 2
     s_max_edge = float(pp_cfg.get("shadow_max_edge_norm", 0.35))
     s_max_cls = float(pp_cfg.get("shadow_max_class_prob", 0.68))
 
-    shadow_core = (
-        (l_drop > s_l_drop)
-        & (l_ratio > s_min_l_ratio)
-        & (chroma_sq < s_max_chroma_sq)
-        & (frame.edge_mag < s_max_edge)
+    dark_cand = (
+        (l_drop > 0.25 * s_l_drop)
+        & (l_ratio > s_umbra_min_l_ratio)
         & (top_prob < s_max_cls)
     )
-    shadow_rim_candidate = (
-        (l_drop > 0.65 * s_l_drop)
-        & (l_ratio > s_min_l_ratio)
-        & (chroma_sq < s_max_chroma_rim_sq)
-        & (frame.edge_mag < 0.55)
-        & (top_prob < s_max_cls)
-    )
-    shadow_dilated = (
-        cv2.dilate(shadow_core.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1) > 0
-    )
-    shadow_mask = shadow_core | (shadow_dilated & shadow_rim_candidate)
+    glare_bg_cand = (l_drop < -10.0) & (top_prob < 0.42)
+    cand_mask = dark_cand | glare_bg_cand
+    dy, dx = np.nonzero(cand_mask)
+    shadow_core = np.zeros((h, w), dtype=bool)
+    rad_res_sq_vals = np.empty(dy.size, dtype=np.float32)
+
+    if dy.size > 0:
+        # Determine local background surface cluster only when clusters differ genuinely in chromaticity
+        has_chroma_multi = False
+        if mus.shape[0] >= 2:
+            ab_span = max(
+                float(np.hypot(mus[i, 1] - mus[j, 1], mus[i, 2] - mus[j, 2]))
+                for i in range(mus.shape[0])
+                for j in range(i + 1, mus.shape[0])
+            )
+            has_chroma_multi = ab_span >= 10.0
+        has_radial_bg = has_chroma_multi or bool(
+            np.any(np.hypot(mus[:, 1] - 128.0, mus[:, 2] - 128.0) >= 10.0)
+        )
+        if has_chroma_multi and np.count_nonzero(frame.bg_mask_small) >= 24:
+            hs, ws = frame.small_shape
+            l_s = cv2.resize(frame.L_norm, (ws, hs), interpolation=cv2.INTER_AREA)
+            a_s = cv2.resize(frame.a, (ws, hs), interpolation=cv2.INTER_AREA)
+            b_s = cv2.resize(frame.b, (ws, hs), interpolation=cv2.INTER_AREA)
+            d2_small = [
+                ((l_s - mus[k, 0]) / sigmas[k, 0]) ** 2
+                + ((a_s - mus[k, 1]) / sigmas[k, 1]) ** 2
+                + ((b_s - mus[k, 2]) / sigmas[k, 2]) ** 2
+                for k in range(mus.shape[0])
+            ]
+            nearest_s = np.argmin(np.stack(d2_small, axis=0), axis=0)
+            ind_bg = [
+                (frame.bg_mask_small & (nearest_s == k)).astype(np.float32)
+                for k in range(mus.shape[0])
+            ]
+            dens_s = [
+                cv2.GaussianBlur(ind, (0, 0), sigmaX=4.5, sigmaY=4.5)
+                for ind in ind_bg
+            ]
+            # Use local cluster directly on background pixels, and smooth 4.5-px interpolation inside shadows/objects
+            local_k_s = np.where(
+                frame.bg_mask_small,
+                nearest_s,
+                np.argmax(np.stack(dens_s, axis=0), axis=0),
+            ).astype(np.uint8)
+            sy = np.clip((dy * hs) // max(1, h), 0, hs - 1)
+            sx = np.clip((dx * ws) // max(1, w), 0, ws - 1)
+            local_k_vals = local_k_s[sy, sx]
+        else:
+            local_k_vals = np.zeros(dy.size, dtype=np.uint8)
+
+        va_d = frame.a[dy, dx] - 128.0
+        vb_d = frame.b[dy, dx] - 128.0
+        nu_vals = np.zeros(dy.size, dtype=np.float32)
+        if has_chroma_multi:
+            for k in range(mus.shape[0]):
+                mk = local_k_vals == k
+                if not np.any(mk):
+                    continue
+                ua = float(mus[k, 1] - 128.0)
+                ub = float(mus[k, 2] - 128.0)
+                nu = float(np.hypot(ua, ub))
+                nu_vals[mk] = nu
+                if nu < 10.0:
+                    rad_res_sq_vals[mk] = (va_d[mk] - ua) ** 2 + (vb_d[mk] - ub) ** 2
+                else:
+                    proj = (va_d[mk] * (ua / nu) + vb_d[mk] * (ub / nu)) / nu
+                    scale_c = np.clip(proj, 0.10, 1.08)
+                    rad_res_sq_vals[mk] = (va_d[mk] - scale_c * ua) ** 2 + (vb_d[mk] - scale_c * ub) ** 2
+        elif has_radial_bg:
+            rad_res_sq_vals.fill(np.inf)
+            for k in range(mus.shape[0]):
+                ua = float(mus[k, 1] - 128.0)
+                ub = float(mus[k, 2] - 128.0)
+                nu = float(np.hypot(ua, ub))
+                if nu < 10.0:
+                    rk2 = (va_d - ua) ** 2 + (vb_d - ub) ** 2
+                else:
+                    proj = (va_d * (ua / nu) + vb_d * (ub / nu)) / nu
+                    scale_c = np.clip(proj, 0.10, 1.08)
+                    rk2 = (va_d - scale_c * ua) ** 2 + (vb_d - scale_c * ub) ** 2
+                better = rk2 < rad_res_sq_vals
+                rad_res_sq_vals = np.where(better, rk2, rad_res_sq_vals)
+                nu_vals = np.where(better, nu, nu_vals)
+        else:
+            # Neutral surface(s): take minimum Euclidean Lab chroma distance across clusters
+            rad_res_sq_vals.fill(np.inf)
+            for k in range(mus.shape[0]):
+                ua = float(mus[k, 1] - 128.0)
+                ub = float(mus[k, 2] - 128.0)
+                rk2 = (va_d - ua) ** 2 + (vb_d - ub) ** 2
+                rad_res_sq_vals = np.minimum(rad_res_sq_vals, rk2)
+
+        s_max_chroma_sq = s_max_chroma * s_max_chroma
+        s_umbra_chroma_sq = min(s_max_chroma, 11.5) ** 2
+        s_rim_chroma_sq = (1.25 * s_max_chroma) ** 2
+
+        ld_d = l_drop[dy, dx]
+        lr_d = l_ratio[dy, dx]
+        em_d = frame.edge_mag[dy, dx]
+        tp_d = top_prob[dy, dx]
+
+        pen_d = (ld_d > s_l_drop) & (lr_d > s_min_l_ratio) & (rad_res_sq_vals < s_max_chroma_sq) & (em_d < s_max_edge)
+        umb_d = (ld_d > s_l_drop) & (lr_d <= s_min_l_ratio) & (lr_d > s_umbra_min_l_ratio) & (rad_res_sq_vals < s_umbra_chroma_sq) & (em_d < 0.30)
+
+        if np.any(umb_d) and np.any(pen_d):
+            shadow_penumbra = np.zeros((h, w), dtype=bool)
+            shadow_penumbra[dy[pen_d], dx[pen_d]] = True
+            both_sh = np.zeros((h, w), dtype=np.uint8)
+            both_sh[dy[pen_d | umb_d], dx[pen_d | umb_d]] = 1
+            n_sh_cc, sh_lbl = cv2.connectedComponents(both_sh, connectivity=8)
+            pen_ids = np.unique(sh_lbl[shadow_penumbra])
+            pen_ids = pen_ids[pen_ids > 0]
+            lut = np.zeros(n_sh_cc, dtype=bool)
+            lut[pen_ids] = True
+            shadow_core = lut[sh_lbl]
+        elif np.any(pen_d):
+            shadow_core[dy[pen_d], dx[pen_d]] = True
+
+        # Pass 1: standard 1-px shadow rim expansion
+        k3 = np.ones((3, 3), np.uint8)
+        shadow_rim_candidate = np.zeros((h, w), dtype=bool)
+        rim_d = (ld_d > 0.65 * s_l_drop) & (rad_res_sq_vals < s_rim_chroma_sq) & (lr_d > max(0.22, s_min_l_ratio - 0.13)) & (em_d < 0.55)
+        shadow_rim_candidate[dy[rim_d], dx[rim_d]] = True
+        shadow_dilated = cv2.dilate(shadow_core.astype(np.uint8), k3, iterations=1) > 0
+        shadow_mask = shadow_core | (shadow_dilated & shadow_rim_candidate)
+
+        # Pass 2: strip thin outer shadow-to-table transition wire pixels (strict pure-bg chroma & low top_prob)
+        wire_cand = np.zeros((h, w), dtype=bool)
+        wire_d = (ld_d > 0.25 * s_l_drop) & (rad_res_sq_vals < 56.0) & (tp_d < 0.38) & (em_d < 0.85)
+        wire_cand[dy[wire_d], dx[wire_d]] = True
+        wire_dil = cv2.dilate(shadow_mask.astype(np.uint8), np.ones((5, 5), np.uint8), iterations=1) > 0
+        shadow_mask = shadow_mask | (wire_dil & wire_cand)
+
+        # Suppress wet/specular surface reflections on genuinely saturated background surfaces
+        glare_d = (ld_d < -10.0) & (nu_vals >= 14.0) & (rad_res_sq_vals < 90.0) & (tp_d < 0.42)
+        if np.any(glare_d):
+            shadow_mask[dy[glare_d], dx[glare_d]] = True
+    else:
+        shadow_mask = np.zeros((h, w), dtype=bool)
 
     fg_raw = ((fg_bottomup | fg_topdown) & (~shadow_mask)).astype(np.uint8) * 255
 
     open_k = int(prop_cfg.get("morph_open_ksize", 3))
     close_k = int(prop_cfg.get("morph_close_ksize", 5))
-    if open_k >= 3:
+    if close_k >= 3:
         fg_clean = cv2.morphologyEx(
-            fg_raw, cv2.MORPH_OPEN, np.ones((open_k, open_k), np.uint8)
+            fg_raw, cv2.MORPH_CLOSE, np.ones((close_k, close_k), np.uint8)
         )
     else:
         fg_clean = fg_raw
-    if close_k >= 3:
-        fg_clean = cv2.morphologyEx(
-            fg_clean, cv2.MORPH_CLOSE, np.ones((close_k, close_k), np.uint8)
-        )
     fg_clean = _fill_internal_holes(fg_clean, max_hole_area=max(64, img_area // 12))
+    # Prune 1-2 px shadow-rim/water-glint whiskers AFTER closing & hole filling so wires never re-attach
+    if open_k >= 3:
+        fg_clean = cv2.morphologyEx(
+            fg_clean, cv2.MORPH_OPEN, np.ones((open_k, open_k), np.uint8)
+        )
 
     eff_min_ref_area = _estimate_effective_min_ref_area(fg_clean, gallery, min_obj_area)
 

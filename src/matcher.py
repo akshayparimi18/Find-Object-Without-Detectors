@@ -37,6 +37,9 @@ class RejectedCandidate:
     cues: Dict[str, Optional[float]]
 
 
+_BF_MATCHER = cv2.BFMatcher(cv2.NORM_L2)
+
+
 def bhattacharyya_similarity(p: np.ndarray, q: np.ndarray) -> float:
     """Compute bounded Bhattacharyya coefficient in [0, 1] between two PDFs."""
     prod = np.maximum(p, 0.0) * np.maximum(q, 0.0)
@@ -128,17 +131,16 @@ def _compute_local_similarity(
         hog_sim = float(np.clip(max(sim_0, sim_180), 0.0, 1.0))
 
     kp_sim = None
-    raw_ref_local = cls_data.get("local_desc")
+    raw_ref_local = cls_data.get("local_desc_f32", cls_data.get("local_desc"))
     if (
         raw_ref_local is not None
         and len(raw_ref_local) >= 6
         and cand_local is not None
         and len(cand_local) >= 4
     ):
-        ref_des = np.asarray(raw_ref_local, dtype=np.float32)
-        cand_des = cand_local.astype(np.float32)
-        matcher = cv2.BFMatcher(cv2.NORM_L2)
-        knn = matcher.knnMatch(cand_des, ref_des, k=2)
+        ref_des = raw_ref_local if raw_ref_local.dtype == np.float32 else np.asarray(raw_ref_local, dtype=np.float32)
+        cand_des = cand_local if cand_local.dtype == np.float32 else cand_local.astype(np.float32)
+        knn = _BF_MATCHER.knnMatch(cand_des, ref_des, k=2)
         good = 0
         for pair in knn:
             if len(pair) == 2 and pair[0].distance < 0.78 * pair[1].distance:
@@ -227,8 +229,26 @@ def match_proposals(
     nms_overlap = float(m_cfg.get("nms_mask_overlap_thresh", 0.50))
 
     w_c, w_t, w_s = _compute_adaptive_weights(gallery, config)
-    class_items = list(classes.items())
-    any_local_active = any(c.get("has_local_features", False) for _, c in class_items)
+    prepared_classes = []
+    any_local_active = False
+    for cls_name, cls_data in classes.items():
+        has_loc = bool(cls_data.get("has_local_features", False))
+        any_local_active = any_local_active or has_loc
+        entry = {
+            "name": cls_name,
+            "data": cls_data,
+            "ab_hist": np.asarray(cls_data["ab_hist"], dtype=np.float32),
+            "l_norm_hist": np.asarray(cls_data["l_norm_hist"], dtype=np.float32),
+            "texture_hist": np.asarray(cls_data["texture_hist"], dtype=np.float32),
+            "shape_vec": np.asarray(cls_data["shape_vec"], dtype=np.float32),
+            "has_local": has_loc,
+            "scale_cal": bool(cls_data.get("scale_calibrated", False)),
+            "ref_area": float(cls_data.get("ref_area_working", 0.0)),
+        }
+        if has_loc and cls_data.get("local_desc") is not None:
+            entry["data"] = dict(cls_data)
+            entry["data"]["local_desc_f32"] = np.asarray(cls_data["local_desc"], dtype=np.float32)
+        prepared_classes.append(entry)
 
     accepted: List[DetectionResult] = []
     rejected: List[RejectedCandidate] = []
@@ -239,11 +259,13 @@ def match_proposals(
 
         scored_classes: List[Tuple[str, float, Dict[str, Optional[float]], Optional[str]]] = []
 
-        for cls_name, cls_data in class_items:
-            ref_ab = np.asarray(cls_data["ab_hist"], dtype=np.float32)
-            ref_l = np.asarray(cls_data["l_norm_hist"], dtype=np.float32)
-            ref_tex = np.asarray(cls_data["texture_hist"], dtype=np.float32)
-            ref_shape = np.asarray(cls_data["shape_vec"], dtype=np.float32)
+        for pc in prepared_classes:
+            cls_name = pc["name"]
+            cls_data = pc["data"]
+            ref_ab = pc["ab_hist"]
+            ref_l = pc["l_norm_hist"]
+            ref_tex = pc["texture_hist"]
+            ref_shape = pc["shape_vec"]
 
             c_sim = (
                 ab_w * bhattacharyya_similarity(desc.ab_hist, ref_ab)

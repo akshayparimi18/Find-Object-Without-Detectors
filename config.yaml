@@ -17,7 +17,8 @@ preprocess:
   glare_min_l: 215.0            # Minimum L* to qualify as specular highlight
   glare_max_chroma: 24.0        # Max Lab chroma distance from neutral for glare pixels
   shadow_l_drop: 16.0           # Minimum L* drop below estimated surface illumination
-  shadow_min_l_ratio: 0.45      # Prevent pitch-black dark objects from being labeled cast shadows
+  shadow_min_l_ratio: 0.35      # Penumbra L/L_illum floor (deeper connected umbra stripped by edge-gated hysteresis)
+  shadow_umbra_min_l_ratio: 0.02 # Minimum L/L_illum for penumbra-connected deep umbra shadows
   shadow_max_chroma_shift: 11.5 # Max (a*, b*) shift vs local background cluster for shadows
   shadow_max_edge_norm: 0.35    # Cast shadows have soft edges compared to hard object contours
   shadow_max_class_prob: 0.68   # Preserve high-confidence dark items, strip faint neutral shadows
@@ -45,7 +46,7 @@ proposals:
 
 descriptors:
   ab_bins: 16                   # 16x16 2D chromaticity histogram in (a*, b*)
-  ab_smooth_sigma: 0.85         # Cross-bin Gaussian smoothing to tolerate mild WB drift
+  ab_smooth_sigma: 0.65         # Cross-bin Gaussian smoothing to tolerate mild WB drift without blending distinct hues
   l_norm_bins: 8                # 1D relative reflectance histogram
   l_norm_smooth_sigma: 0.65
   erode_px: 2                   # Erode mask boundary for pure interior color/texture sampling
@@ -65,7 +66,7 @@ matcher:
   adaptive_interclass_boost: 0.28 # Shift class-discriminative weight slightly using enrollment separability
   local_feature_blend: 0.26     # Blend weight for local score (PCA-HOG + AKAZE) when active
   color_ab_weight: 0.82         # Inside color cue: 0.82 a*b* + 0.18 L_norm
-  min_color_sim: 0.38           # Hard floor gate: reject wrong-colored distractors
+  min_color_sim: 0.65           # Hard floor gate: reject wrong-colored distractors (e.g. unripe green guava vs citrus)
   min_shape_sim: 0.45           # Hard floor gate: reject wrong-shaped distractors (e.g. spoons)
   min_texture_sim: 0.28         # Hard floor gate: reject mismatched surface texture
   min_total_score: 0.56         # Minimum final confidence to accept detection
