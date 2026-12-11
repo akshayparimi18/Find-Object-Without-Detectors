@@ -10,6 +10,7 @@ venv/
 Thumbs.db
 *.HEIC
 *.heic
+submission/
 
 # Explicitly keep verified samples, gallery, and visual/JSON outputs tracked
 !samples/
